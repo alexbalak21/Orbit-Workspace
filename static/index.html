@@ -25,6 +25,10 @@
       <h1 class="text-2xl font-bold mb-4">{{ view }}</h1>
       <section v-if="task" class="panel mb-4">
         <div class="flex justify-between"><b>{{ task.title }}</b><button @click="open=null">Close</button></div>
+        <div v-if="project?.manage" class="flex flex-wrap gap-2 mt-2"><button class="btn" @click="rename('tasks',task.id,task.title)">Rename</button>
+          <select class="field" aria-label="Priority" :value="task.priority" @change="send('/api/tasks/'+task.id,{priority:$event.target.value},'PATCH')"><option v-for="x in s.priorities">{{ x }}</option></select>
+          <input class="field" type="date" aria-label="Due date" :value="task.due" @change="send('/api/tasks/'+task.id,{due:$event.target.value},'PATCH')">
+          <button @click="archive('tasks',task.id,task.title)">Archive task</button></div>
         <select v-if="project?.manage" class="field my-2" aria-label="Assignee" :value="task.assignee_id||''" @change="send('/api/tasks/'+task.id,{assignee_id:+$event.target.value||null},'PATCH')"><option value="">Unassigned</option><option v-for="u in members" :value="u.id">{{ u.name }}</option></select>
         <p v-for="c in comments" :key="c.id" class="my-1"><b>{{ c.author }}:</b> {{ c.body }}</p>
         <form @submit.prevent="addComment" class="flex gap-2 mt-2"><input class="field flex-1" v-model="comment" placeholder="Write a comment" maxlength="2000" required><button class="btn">Comment</button></form>
@@ -68,7 +72,9 @@
           <select class="field" v-model="person.role" aria-label="Role"><option>member</option><option>manager</option><option>admin</option></select><button class="btn">Add person</button></form>
         <p class="mb-3">{{ s.people.map(u=>u.name).join(', ') }}</p>
         <form v-if="s.me.role==='admin'" @submit.prevent="addTeam" class="flex gap-2 mb-3"><input class="field" v-model="teamName" placeholder="New team" required><button class="btn">Create team</button></form>
-        <div v-for="g in groups" :key="g.url" class="panel mb-2"><b>{{ g.name }}</b>: {{ names(g.members) }}
+        <div v-for="g in groups" :key="g.url" class="panel mb-2"><b>{{ g.name }}</b>:
+          <span v-for="u in s.people.filter(u=>g.members.includes(u.id))" :key="u.id" class="mr-2">{{ u.name }} <button v-if="g.manage" :aria-label="'Remove '+u.name" @click="removeMember(g,u)">×</button></span>
+          <template v-if="g.manage"><button class="mx-2 underline" @click="rename(g.kind,g.id,g.title)">Rename</button><button class="underline" @click="archive(g.kind,g.id,g.title)">Archive</button></template>
           <select v-if="g.manage" class="field ml-2" aria-label="Add member" @change="send(g.url,{user_id:+$event.target.value});$event.target.value=''"><option value="">Add member</option><option v-for="u in s.people.filter(u=>!g.members.includes(u.id))" :value="u.id">{{ u.name }}</option></select></div>
       </template>
       <template v-else>
@@ -91,8 +97,8 @@ Vue.createApp({
     task() { return this.s.tasks.find(t => t.id === this.open) },
     members() { return this.s.people.filter(u => this.project?.members.includes(u.id)) },
     groups() { return [
-      ...this.s.teams.map(t => ({ ...t, name:'Team: '+t.name, url:`/api/teams/${t.id}/members`, manage:this.s.me.role==='admin' })),
-      ...this.s.projects.map(p => ({ ...p, name:'Project: '+p.name, url:`/api/projects/${p.id}/members` }))] },
+      ...this.s.teams.map(t => ({ ...t, kind:'teams', title:t.name, name:'Team: '+t.name, url:`/api/teams/${t.id}/members`, manage:this.s.me.role==='admin' })),
+      ...this.s.projects.map(p => ({ ...p, kind:'projects', title:p.name, name:'Project: '+p.name, url:`/api/projects/${p.id}/members` }))] },
     days() {
       const [y,m] = this.month.split('-').map(Number), pad = (new Date(y,m-1,1).getDay()+6)%7
       return [...Array(pad).fill(null), ...Array.from({length:new Date(y,m,0).getDate()}, (_,i) => ({ n:i+1, iso:`${this.month}-${String(i+1).padStart(2,'0')}` }))]
@@ -102,6 +108,12 @@ Vue.createApp({
   },
   mounted() { this.load().catch(() => {}) },
   methods: {
+    rename(kind, id, old) {
+      const value = prompt('New name', old)?.trim()
+      if (value) this.send(`/api/${kind}/${id}`, kind === 'tasks' ? {title:value} : {name:value}, 'PATCH')
+    },
+    archive(kind, id, name) { if (confirm(`Archive "${name}"? There is no restore button yet.`)) this.send(`/api/${kind}/${id}/archive`) },
+    removeMember(g, u) { if (confirm(`Remove ${u.name} from ${g.title}?`)) this.send(`${g.url}/${u.id}`, {}, 'DELETE') },
     names(ids) { return this.s.people.filter(u => ids.includes(u.id)).map(u => u.name).join(', ') || 'no members' },
     async show(t) { this.open = t.id; this.comments = []; this.comment = ''; const c = await this.api(`/api/tasks/${t.id}/comments`); if (this.open === t.id) this.comments = c },
     async addComment() { const c = await this.send(`/api/tasks/${this.open}/comments`, {body:this.comment}); if (c) { this.comments = c; this.comment = '' } },

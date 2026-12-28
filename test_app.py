@@ -37,3 +37,12 @@ def test_private_project(login):
 def test_comment(login):
     r = login("sam").post("/api/tasks/2/comments", json={"body": "Done soon"})
     assert r.json[0]["body"] == "Done soon"
+
+def test_archive_and_remove(login):
+    sam, maya = login("sam"), login("maya")
+    assert sam.post("/api/tasks/1/archive", json={}).status_code == 403
+    assert maya.post("/api/tasks/1/archive", json={}).status_code == 200
+    assert sam.post("/api/tasks/1/claim", json={}).status_code == 404
+    assert maya.delete("/api/projects/1/members/3").status_code == 200
+    assert sam.get("/api/state").json["projects"] == []
+    assert sam.get("/api/tasks/2/comments").status_code == 404

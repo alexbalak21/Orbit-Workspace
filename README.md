@@ -1,4 +1,5 @@
-# Orbit (step 3)
+# Orbit (step 4)
+From step 3: run `flask --app app seed` once to add the new table.
 From step 2: run `flask --app app seed` once to add the new tables.
 Tests: `pip install pytest && pytest`
 

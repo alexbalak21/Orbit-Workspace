@@ -71,6 +71,13 @@ class Notification(db.Model):
     text = db.Column(db.String(500), nullable=False)
     read = db.Column(db.Boolean, nullable=False, default=False)
 
+class Archived(db.Model):  # hidden, never deleted
+    kind = db.Column(db.String(10), primary_key=True)
+    item_id = db.Column(db.Integer, primary_key=True)
+
+def hidden(kind):
+    return db.select(Archived.item_id).where(Archived.kind == kind)
+
 class Task(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
@@ -99,13 +106,24 @@ def auth(fn):
     return wrapper
 
 def projects():
-    q = Project.query.filter_by(workspace_id=g.me.workspace_id)
+    q = Project.query.filter_by(workspace_id=g.me.workspace_id).filter(Project.id.not_in(hidden("projects")))
     if g.me.role != "admin":
         q = q.filter(Project.members.any(User.id == g.me.user_id))
     return q.order_by(Project.id)
 
 def get_project(pid):
     return projects().filter(Project.id == pid).first() or abort(404)
+
+def get_task(tid):
+    t = db.get_or_404(Task, tid)
+    if db.session.get(Archived, ("tasks", tid)):
+        abort(404)
+    get_project(t.project_id)
+    return t
+
+def get_team(gid):
+    q = Team.query.filter_by(id=gid, workspace_id=g.me.workspace_id).filter(Team.id.not_in(hidden("teams")))
+    return q.first() or abort(404)
 
 def can_manage(p):
     return g.me.role == "admin" or (g.me.role == "manager" and p.owner_id == g.me.user_id)
@@ -148,14 +166,14 @@ def logout():
 @auth
 def state():
     ps = projects().all()
-    tasks = Task.query.filter(Task.project_id.in_([p.id for p in ps])).order_by(Task.id)
+    tasks = Task.query.filter(Task.project_id.in_([p.id for p in ps]), Task.id.not_in(hidden("tasks"))).order_by(Task.id)
     names = {u.id: u.name for u in User.query.join(Membership, Membership.user_id == User.id)
              .filter(Membership.workspace_id == g.me.workspace_id)}
     return jsonify(
         me={"id": g.me.user_id, "name": names[g.me.user_id], "role": g.me.role},
         people=[{"id": i, "name": n} for i, n in names.items()],
         teams=[{"id": t.id, "name": t.name, "members": [u.id for u in t.members]}
-               for t in Team.query.filter_by(workspace_id=g.me.workspace_id).order_by(Team.id)],
+               for t in Team.query.filter_by(workspace_id=g.me.workspace_id).filter(Team.id.not_in(hidden("teams"))).order_by(Team.id)],
         activity=[{"id": x.id, "text": x.text} for x in Activity.query.filter(
             Activity.project_id.in_([p.id for p in ps])).order_by(Activity.id.desc()).limit(20)],
         notifications=[{"id": x.id, "text": x.text} for x in Notification.query.filter(
@@ -202,11 +220,25 @@ def create_task(pid):
 @app.patch("/api/tasks/<int:tid>")
 @auth
 def move_task(tid):
-    t = db.get_or_404(Task, tid)
+    t = get_task(tid)
     p = get_project(t.project_id)
     if not (can_manage(p) or t.assignee_id == g.me.user_id):
         fail(403, "You can only move your own tasks")
     data = request.get_json()
+    if {"title", "priority", "due"} & data.keys():
+        if not can_manage(p):
+            fail(403, "Only the project manager or an admin edits tasks")
+        if "title" in data:
+            t.title = text(data, "title")
+        if "priority" in data:
+            if data["priority"] not in PRIORITIES:
+                fail(400, "Unknown priority")
+            t.priority = data["priority"]
+        if "due" in data:
+            try:
+                t.due = date.fromisoformat(data["due"]) if data["due"] else None
+            except (TypeError, ValueError):
+                fail(400, "Due date must be YYYY-MM-DD")
     if "status" in data:
         if data["status"] not in STATUSES:
             fail(400, "Unknown status")
@@ -225,8 +257,7 @@ def move_task(tid):
 @app.post("/api/tasks/<int:tid>/claim")
 @auth
 def claim(tid):
-    t = db.get_or_404(Task, tid)
-    get_project(t.project_id)
+    t = get_task(tid)
     # one conditional UPDATE, so two people can't both win
     won = Task.query.filter_by(id=tid, assignee_id=None, claimable=True).filter(
         Task.status != "Completed").update({"assignee_id": g.me.user_id, "claimable": False})
@@ -275,7 +306,7 @@ def add_member(kind, gid):
         group = get_project(gid)
         allowed = can_manage(group)
     else:
-        group = Team.query.filter_by(id=gid, workspace_id=g.me.workspace_id).first() or abort(404)
+        group = get_team(gid)
         allowed = g.me.role == "admin"
     if not allowed:
         fail(403, "You can't change these members")
@@ -288,7 +319,7 @@ def add_member(kind, gid):
 @app.route("/api/tasks/<int:tid>/comments", methods=["GET", "POST"])
 @auth
 def comments(tid):
-    get_project(db.get_or_404(Task, tid).project_id)
+    get_task(tid)
     if request.method == "POST":
         db.session.add(Comment(task_id=tid, author_id=g.me.user_id, body=text(request.get_json(), "body", 2000)))
         record(db.session.get(Task, tid), "commented on")
@@ -301,6 +332,49 @@ def comments(tid):
 @auth
 def read_notifications():
     Notification.query.filter_by(user_id=g.me.user_id).update({"read": True})
+    db.session.commit()
+    return jsonify(ok=True)
+
+def editable(kind, item_id):
+    if kind == "tasks":
+        ok = can_manage(get_project(get_task(item_id).project_id))
+        item = db.session.get(Task, item_id)
+    elif kind == "projects":
+        item = get_project(item_id)
+        ok = can_manage(item)
+    else:
+        item, ok = get_team(item_id), g.me.role == "admin"
+    if not ok:
+        fail(403, "You can't change this")
+    return item
+
+@app.patch("/api/<any(projects, teams):kind>/<int:item_id>")
+@auth
+def rename(kind, item_id):
+    editable(kind, item_id).name = text(request.get_json(), "name")
+    db.session.commit()
+    return jsonify(ok=True)
+
+@app.post("/api/<any(tasks, projects, teams):kind>/<int:item_id>/archive")
+@auth
+def archive(kind, item_id):
+    item = editable(kind, item_id)
+    if kind == "tasks":
+        record(item, "archived")
+    db.session.add(Archived(kind=kind, item_id=item_id))
+    db.session.commit()
+    return jsonify(ok=True)
+
+@app.delete("/api/<any(teams, projects):kind>/<int:gid>/members/<int:uid>")
+@auth
+def remove_member(kind, gid, uid):
+    group = editable(kind, gid)
+    if kind == "projects":
+        if uid == group.owner_id:
+            fail(400, "The project owner can't be removed")
+        Task.query.filter(Task.project_id == gid, Task.assignee_id == uid, Task.status != "Completed").update(
+            {"assignee_id": None, "claimable": True})
+    group.members = [u for u in group.members if u.id != uid]
     db.session.commit()
     return jsonify(ok=True)
 
