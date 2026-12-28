@@ -1,16 +1,29 @@
-# Orbit (step 5)
-From step 4: run `flask --app app seed` once to add the new tables.
-From step 3: run `flask --app app seed` once to add the new table.
-From step 2: run `flask --app app seed` once to add the new tables.
-Tests: `pip install pytest && pytest`
+# Orbit
 
-Upgrading from step 1: run `docker compose down -v` first. This deletes the old database.
+Needs Python 3.11+, Node 20+, and Docker (or your own PostgreSQL).
 
-    docker compose up -d
+    docker compose up -d db
+    cd backend
     python -m venv .venv && source .venv/bin/activate
     pip install -r requirements.txt
-    flask --app app seed
-    flask --app app run --debug
-Open http://127.0.0.1:5000. Demo users (password `orbit-demo`):
-alex@example.com (admin), maya@example.com (manager), sam@example.com (member).
-Development only: set SECRET_KEY, serve over HTTPS and load Tailwind/Vue from a build before deploying.
+    cp .env.example .env        # set SECRET_KEY to a long random value
+    flask --app app db upgrade
+    flask --app app run
+
+In a second terminal:
+
+    cd frontend && npm install && npm run dev
+
+Open http://localhost:5173 and choose "Create a new workspace".
+Tests: `cd backend && python -m pytest`
+
+## Included
+Sign-up/in, Admin/Manager/Member roles, people, projects, tasks, board and list,
+atomic task claim, comments, dashboard counts, task search, dark theme.
+
+## Not yet built (from the plan)
+Invitations and password recovery, teams, project memberships (every workspace member
+sees every project), notifications, activity/audit log, preferences, chat, attachments,
+calendar, login rate limiting, CI, production deployment.
+
+Simplifications: JavaScript instead of TypeScript, no Router/Pinia, one backend module.
