@@ -11,8 +11,10 @@ def test_roles_claim_and_isolation():
     assert reg(admin, "a@x.test").status_code == 201
     pid = admin.post("/api/v1/projects", headers=H, json={"name": "P"}).json["id"]
     tid = admin.post("/api/v1/tasks", headers=H, json={"project_id": pid, "title": "T"}).json["id"]
-    admin.post("/api/v1/members", headers=H, json=dict(name="M", email="m@x.test", password="y" * 12, role="Member"))
-    member.post("/api/v1/login", headers=H, json={"email": "m@x.test", "password": "y" * 12})
+    link = admin.post("/api/v1/invites", headers=H, json=dict(email="m@x.test", role="Member")).json["link"]
+    invite = dict(token=link.split("=")[1], name="M", password="y" * 12)
+    assert member.post("/api/v1/invites/accept", headers=H, json=invite).status_code == 201
+    assert member.post("/api/v1/invites/accept", headers=H, json=invite).status_code == 400
     assert member.post("/api/v1/projects", headers=H, json={"name": "no"}).status_code == 403
     assert member.post(f"/api/v1/tasks/{tid}/claim", headers=H).status_code == 404  # not on the project yet
     ids = [m["id"] for m in admin.get("/api/v1/bootstrap").json["members"]]
@@ -25,3 +27,15 @@ def test_roles_claim_and_isolation():
     reg(other, "o@x.test")
     assert other.patch(f"/api/v1/tasks/{tid}", headers=H, json={"title": "stolen"}).status_code == 404
     assert admin.post("/api/v1/projects", json={"name": "csrf"}).status_code == 403
+
+    links = []
+    app.logger.warning = lambda *a: links.append(a[-1])
+    app.config.update(APP_ENV="development", SMTP_HOST=None)
+    anon = app.test_client()
+    for email in ("m@x.test", "nobody@x.test"):
+        assert anon.post("/api/v1/password/forgot", headers=H, json={"email": email}).status_code == 200
+    assert len(links) == 1
+    reset = dict(token=links[0].split("=")[1], password="z" * 12)
+    assert anon.post("/api/v1/password/reset", headers=H, json=reset).status_code == 200
+    assert anon.post("/api/v1/password/reset", headers=H, json=reset).status_code == 400
+    assert member.get("/api/v1/bootstrap").status_code == 401  # old session ended

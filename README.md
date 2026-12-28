@@ -24,8 +24,11 @@ atomic task claim, comments, dashboard counts, task search, dark theme.
 Teams, and project membership (only members and admins see a project).
 Upgrading: run `flask --app app db upgrade`; existing members keep access to existing projects.
 
+Invitation and password reset links. With `APP_ENV=development` and no `SMTP_HOST`,
+they are printed in the Flask log. Add both new settings from `.env.example` to your `.env`.
+
 ## Not yet built (from the plan)
-Invitations and password recovery, notifications, activity/audit log, preferences, chat, attachments,
+notifications, activity/audit log, preferences, chat, attachments,
 calendar, login rate limiting, CI, production deployment.
 
 Simplifications: JavaScript instead of TypeScript, no Router/Pinia, one backend module.

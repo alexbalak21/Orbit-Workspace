@@ -2,9 +2,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 const statuses = ['To Do', 'In Progress', 'On Hold', 'Completed']
 const data = ref(null), error = ref(''), view = ref('Dashboard'), project = ref(''), query = ref('')
-const auth = reactive({ register: false, name: '', workspace: '', email: '', password: '' })
+const auth = reactive({ mode: 'login', token: '', name: '', workspace: '', email: '', password: '' })
 const draft = ref(null), comments = ref([]), comment = ref('')
-const person = reactive({ name: '', email: '', password: '', role: 'Member' }), projectName = ref('')
+const person = reactive({ email: '', role: 'Member' }), link = ref(''), notice = ref(''), projectName = ref('')
 
 async function api(path, method = 'GET', body) {
   const res = await fetch('/api/v1/' + path, { method, headers: { 'Content-Type': 'application/json', 'X-Orbit': '1' }, body: body && JSON.stringify(body) })
@@ -14,7 +14,15 @@ async function api(path, method = 'GET', body) {
 }
 async function run(fn) { error.value = ''; try { await fn(); return true } catch (e) { error.value = e.message; return false } }
 const load = async () => { data.value = await api('bootstrap') }
-onMounted(() => load().catch(() => {}))
+const paths = { login: 'login', register: 'register', invite: 'invites/accept', reset: 'password/reset', forgot: 'password/forgot' }
+const titles = { login: 'Sign in', register: 'Create workspace', invite: 'Join workspace', reset: 'Set new password', forgot: 'Send reset link' }
+const go = mode => { auth.mode = mode; error.value = notice.value = '' }
+onMounted(() => {
+  const [, mode, token] = location.hash.match(/^#(invite|reset)=(.+)$/) || []
+  if (!mode) return load().catch(() => {})
+  Object.assign(auth, { mode, token })
+  history.replaceState(null, '', location.pathname)
+})
 
 const manager = computed(() => data.value?.me.role !== 'Member')
 const tasks = computed(() => data.value.tasks.filter(t =>
@@ -29,7 +37,13 @@ const stats = computed(() => [['Open tasks', open.value.length], ['Overdue', ope
   ['Unclaimed', open.value.filter(t => !t.assignee_id).length], ['Completed', data.value.tasks.length - open.value.length]])
 const canEdit = computed(() => manager.value || !draft.value.id || draft.value.assignee_id === data.value.me.id)
 
-const signIn = () => run(async () => { await api(auth.register ? 'register' : 'login', 'POST', auth); auth.password = ''; await load() })
+const signIn = () => run(async () => {
+  notice.value = ''
+  await api(paths[auth.mode], 'POST', auth); auth.password = ''
+  if (auth.mode === 'forgot') notice.value = 'If that account exists, a reset link is on its way.'
+  else if (auth.mode === 'reset') { auth.mode = 'login'; notice.value = 'Password changed. Sign in with the new one.' }
+  else await load()
+})
 const signOut = () => run(async () => { await api('logout', 'POST'); data.value = null })
 const act = (path, method, body) => run(async () => { try { await api(path, method, body) } finally { await load() } })
 async function openTask(t) {
@@ -45,7 +59,7 @@ async function saveTask() {
 const postComment = () => run(async () => { comments.value = await api(`tasks/${draft.value.id}/comments`, 'POST', { text: comment.value }); comment.value = '' })
 async function removeTask() { if (confirm('Delete this task?') && await act(`tasks/${draft.value.id}`, 'DELETE')) draft.value = null }
 const addProject = async () => { if (await act('projects', 'POST', { name: projectName.value })) projectName.value = '' }
-const addPerson = async () => { if (await act('members', 'POST', person)) Object.assign(person, { name: '', email: '', password: '' }) }
+const addPerson = () => run(async () => { link.value = (await api('invites', 'POST', person)).link; person.email = '' })
 const drop = (e, status) => act(`tasks/${e.dataTransfer.getData('id')}`, 'PATCH', { status })
 const list = ref(false), teamName = ref('')
 const addTeam = async () => { if (await act('teams', 'POST', { name: teamName.value })) teamName.value = '' }
@@ -59,15 +73,18 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
 <template>
   <form v-if="!data" class="panel mx-auto mt-20 max-w-sm space-y-3" @submit.prevent="signIn">
     <h1 class="text-2xl font-extrabold">Orbit</h1>
-    <template v-if="auth.register">
-      <input v-model="auth.name" class="field" placeholder="Your name" aria-label="Your name" required>
-      <input v-model="auth.workspace" class="field" placeholder="Workspace name" aria-label="Workspace name" required>
-    </template>
-    <input v-model="auth.email" type="email" class="field" placeholder="Email" aria-label="Email" required>
-    <input v-model="auth.password" type="password" class="field" placeholder="Password (10+ characters)" aria-label="Password" required>
+    <input v-if="['register', 'invite'].includes(auth.mode)" v-model="auth.name" class="field" placeholder="Your name" aria-label="Your name" required>
+    <input v-if="auth.mode === 'register'" v-model="auth.workspace" class="field" placeholder="Workspace name" aria-label="Workspace name" required>
+    <input v-if="['login', 'register', 'forgot'].includes(auth.mode)" v-model="auth.email" type="email" class="field" placeholder="Email" aria-label="Email" required>
+    <input v-if="auth.mode !== 'forgot'" v-model="auth.password" type="password" class="field" placeholder="Password (10+ characters)" aria-label="Password" required>
     <p v-if="error" role="alert" class="text-rose-600">{{ error }}</p>
-    <button class="btn primary w-full">{{ auth.register ? 'Create workspace' : 'Sign in' }}</button>
-    <button type="button" class="btn w-full" @click="auth.register = !auth.register">{{ auth.register ? 'I have an account' : 'Create a new workspace' }}</button>
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <button class="btn primary w-full">{{ titles[auth.mode] }}</button>
+    <template v-if="auth.mode === 'login'">
+      <button type="button" class="btn w-full" @click="go('forgot')">Forgot password</button>
+      <button type="button" class="btn w-full" @click="go('register')">Create a new workspace</button>
+    </template>
+    <button v-else type="button" class="btn w-full" @click="go('login')">Back to sign in</button>
   </form>
 
   <div v-else class="md:flex min-h-screen">
@@ -86,11 +103,10 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
       <template v-if="view === 'People'">
         <div v-for="m in data.members" :key="m.id" class="panel flex justify-between"><span><b>{{ m.name }}</b> {{ m.email }}</span><span>{{ m.role }}</span></div>
         <form v-if="data.me.role === 'Admin'" class="panel grid gap-2 sm:grid-cols-2" @submit.prevent="addPerson">
-          <input v-model="person.name" class="field" placeholder="Name" aria-label="Name" required>
           <input v-model="person.email" type="email" class="field" placeholder="Email" aria-label="Email" required>
-          <input v-model="person.password" type="password" class="field" placeholder="Temporary password" aria-label="Temporary password" required>
           <select v-model="person.role" class="field" aria-label="Role"><option>Member</option><option>Manager</option><option>Admin</option></select>
-          <button class="btn primary">Add person</button>
+          <button class="btn primary">Create invitation</button>
+          <p v-if="link" class="break-all sm:col-span-2">Invitation link, valid for 72 hours: <span class="select-all">{{ link }}</span></p>
         </form>
       </template>
 

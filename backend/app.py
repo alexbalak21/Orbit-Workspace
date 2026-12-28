@@ -1,9 +1,10 @@
-import os
-from datetime import date
+import hashlib, os, secrets, smtplib
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 from functools import wraps
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from flask import Flask, abort, g, jsonify, request, session
+from flask import Flask, abort, current_app, g, jsonify, request, session
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.exceptions import HTTPException
@@ -21,6 +22,12 @@ class User(db.Model):
     id = pk(); name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(254), unique=True, nullable=False)
     password = db.Column(db.String(255), nullable=False)
+    session_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+
+class Token(db.Model):  # single-use invite and reset links; only the hash is stored
+    id = pk(); kind = db.Column(db.String(10), nullable=False); email = db.Column(db.String(254), nullable=False, index=True)
+    workspace_id = fk("workspace.id", nullable=True); role = db.Column(db.String(10))
+    digest = db.Column(db.String(64), nullable=False, unique=True); expires = db.Column(db.DateTime, nullable=False)
 
 class Workspace(db.Model):
     id = pk(); name = db.Column(db.String(120), nullable=False)
@@ -77,6 +84,40 @@ def set_members(model, key, value):
     db.session.add_all(model(**{key: value}, user_id=i) for i in ids)
     return ids
 
+def now(): return datetime.now(timezone.utc).replace(tzinfo=None)
+def digest(raw): return hashlib.sha256(str(raw).encode()).hexdigest()
+
+def issue(kind, email, hours, **extra):
+    Token.query.filter_by(kind=kind, email=email, workspace_id=extra.get("workspace_id")).delete()
+    raw = secrets.token_urlsafe(32)
+    db.session.add(Token(kind=kind, email=email, digest=digest(raw), expires=now() + timedelta(hours=hours), **extra))
+    db.session.commit()
+    return f'{current_app.config["FRONTEND_ORIGIN"]}/#{kind}={raw}'
+
+def redeem(kind, raw):  # deleting is what makes the link single-use; caller commits
+    t = Token.query.filter_by(kind=kind, digest=digest(raw)).first()
+    if not t or t.expires < now() or not Token.query.filter_by(id=t.id).delete():
+        abort(400, "This link is invalid or has expired. Ask for a new one.")
+    return t
+
+def send(to, subject, link):
+    c = current_app.config
+    if c["SMTP_HOST"]:
+        msg = EmailMessage(); msg["From"], msg["To"], msg["Subject"] = c["MAIL_FROM"], to, subject; msg.set_content(link)
+        try:
+            with smtplib.SMTP(c["SMTP_HOST"], c["SMTP_PORT"], timeout=10) as s:
+                s.starttls()
+                if c["SMTP_USER"]: s.login(c["SMTP_USER"], c["SMTP_PASSWORD"])
+                s.send_message(msg)
+        except (OSError, smtplib.SMTPException): current_app.logger.exception("Email failed")
+    elif c["APP_ENV"] == "development":
+        current_app.logger.warning("%s for %s: %s", subject, to, link)
+    else:
+        current_app.logger.error("Email is not configured; nothing was sent.")
+
+def sign_in(u):
+    session.clear(); session["uid"], session["v"] = u.id, u.session_version
+
 def task_json(t):
     return dict(id=t.id, project_id=t.project_id, title=t.title, description=t.description, status=t.status,
                 priority=t.priority, due=t.due and t.due.isoformat(), assignee_id=t.assignee_id)
@@ -100,7 +141,7 @@ def auth(*roles):
         @wraps(f)
         def inner(*a, **kw):
             m = Membership.query.filter_by(user_id=session.get("uid")).first()
-            if not m: abort(401, "Sign in first.")
+            if not m or db.session.get(User, m.user_id).session_version != session.get("v"): abort(401, "Sign in first.")
             if roles and m.role not in roles: abort(403, "Your role can't do that.")
             g.m, g.ws = m, m.workspace_id
             return f(*a, **kw)
@@ -131,7 +172,10 @@ def apply_task(t, data):
 def create_app(config=None):
     app = Flask(__name__)
     app.config.update(SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URL"), SECRET_KEY=os.getenv("SECRET_KEY"),
-        SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true") == "true")
+        SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true") == "true",
+        APP_ENV=os.getenv("APP_ENV", "production"), FRONTEND_ORIGIN=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173"),
+        SMTP_HOST=os.getenv("SMTP_HOST"), SMTP_PORT=int(os.getenv("SMTP_PORT", "587")), SMTP_USER=os.getenv("SMTP_USER"),
+        SMTP_PASSWORD=os.getenv("SMTP_PASSWORD"), MAIL_FROM=os.getenv("MAIL_FROM", "noreply@example.test"))
     app.config.update(config or {})
     if not app.config["SECRET_KEY"] or not app.config["SQLALCHEMY_DATABASE_URI"]:
         raise RuntimeError("Set SECRET_KEY and DATABASE_URL (see .env.example).")
@@ -155,7 +199,7 @@ def create_app(config=None):
         u = User(name=text(d, "name", 120), email=email, password=password(d))
         w = Workspace(name=text(d, "workspace", 120)); db.session.add_all([u, w]); db.session.flush()
         db.session.add(Membership(user_id=u.id, workspace_id=w.id, role="Admin")); db.session.commit()
-        session.clear(); session["uid"] = u.id
+        sign_in(u)
         return {"ok": True}, 201
 
     @app.post("/api/v1/login")
@@ -165,7 +209,7 @@ def create_app(config=None):
             if not u: abort(401, "Wrong email or password.")
             ph.verify(u.password, str(d.get("password", "")))
         except VerifyMismatchError: abort(401, "Wrong email or password.")
-        session.clear(); session["uid"] = u.id
+        sign_in(u)
         return {"ok": True}
 
     @app.post("/api/v1/logout")
@@ -181,15 +225,38 @@ def create_app(config=None):
             teams=[dict(id=x.id, name=x.name, user_ids=member_ids(TeamMember, team_id=x.id)) for x in Team.query.filter_by(workspace_id=g.ws).order_by(Team.id)],
             tasks=[task_json(t) for t in Task.query.filter(Task.project_id.in_([p.id for p in visible_projects()])).order_by(Task.id)])
 
-    @app.post("/api/v1/members")
+    @app.post("/api/v1/invites")
     @auth("Admin")
-    def add_member():
+    def invite():
         d = body(); email = text(d, "email", 254).lower()
         if d.get("role") not in ROLES: abort(400, "Unknown role.")
         if User.query.filter_by(email=email).first(): abort(409, "That email is already registered.")
-        u = User(name=text(d, "name", 120), email=email, password=password(d)); db.session.add(u); db.session.flush()
-        db.session.add(Membership(user_id=u.id, workspace_id=g.ws, role=d["role"])); db.session.commit()
-        return {"id": u.id}, 201
+        link = issue("invite", email, 72, workspace_id=g.ws, role=d["role"])
+        send(email, "Your Orbit invitation", link)
+        return {"link": link}, 201
+
+    @app.post("/api/v1/invites/accept")
+    def accept():
+        d = body(); name, hashed = text(d, "name", 120), password(d)
+        t = redeem("invite", d.get("token"))
+        if User.query.filter_by(email=t.email).first(): abort(409, "That email is already registered.")
+        u = User(name=name, email=t.email, password=hashed); db.session.add(u); db.session.flush()
+        db.session.add(Membership(user_id=u.id, workspace_id=t.workspace_id, role=t.role)); db.session.commit()
+        sign_in(u)
+        return {"ok": True}, 201
+
+    @app.post("/api/v1/password/forgot")
+    def forgot():
+        email = text(body(), "email", 254).lower()
+        if User.query.filter_by(email=email).first(): send(email, "Reset your Orbit password", issue("reset", email, 1))
+        return {"ok": True}  # same answer whether or not the account exists
+
+    @app.post("/api/v1/password/reset")
+    def reset():
+        d = body(); hashed = password(d); t = redeem("reset", d.get("token"))
+        u = User.query.filter_by(email=t.email).first_or_404()
+        u.password = hashed; u.session_version += 1; db.session.commit(); session.clear()
+        return {"ok": True}
 
     @app.post("/api/v1/projects")
     @auth("Admin", "Manager")
