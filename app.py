@@ -78,6 +78,35 @@ class Archived(db.Model):  # hidden, never deleted
 def hidden(kind):
     return db.select(Archived.item_id).where(Archived.kind == kind)
 
+class Milestone(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    due = db.Column(db.Date)
+
+class TaskPlan(db.Model):
+    task_id = db.Column(db.ForeignKey("task.id"), primary_key=True)
+    milestone_id = db.Column(db.ForeignKey("milestone.id"))
+    parent_id = db.Column(db.ForeignKey("task.id"))
+    labels = db.Column(db.JSON, nullable=False, default=list)
+    depends_on = db.Column(db.JSON, nullable=False, default=list)  # task ids
+
+def plan_of(tid):
+    p = db.session.get(TaskPlan, tid)
+    return {"milestone_id": p.milestone_id if p else None, "parent_id": p.parent_id if p else None,
+            "labels": p.labels if p else [], "depends_on": p.depends_on if p else []}
+
+def reaches(start, target, links):
+    seen, todo = set(), list(start)
+    while todo:
+        x = todo.pop()
+        if x == target:
+            return True
+        if x not in seen:
+            seen.add(x)
+            todo += links(x)
+    return False
+
 class Task(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
@@ -179,12 +208,15 @@ def state():
         notifications=[{"id": x.id, "text": x.text} for x in Notification.query.filter(
             Notification.user_id == g.me.user_id, Notification.read.is_(False),
             Notification.project_id.in_([p.id for p in ps])).order_by(Notification.id.desc()).limit(50)],
+        milestones=[{"id": m.id, "project_id": m.project_id, "name": m.name,
+                     "due": m.due.isoformat() if m.due else None} for m in Milestone.query.filter(
+            Milestone.project_id.in_([p.id for p in ps])).order_by(Milestone.due, Milestone.id)],
         statuses=STATUSES, priorities=PRIORITIES,
         projects=[{"id": p.id, "name": p.name, "manage": can_manage(p), "members": [u.id for u in p.members]} for p in ps],
         tasks=[{"id": t.id, "project_id": t.project_id, "title": t.title, "status": t.status,
                 "priority": t.priority, "assignee_id": t.assignee_id,
                 "assignee": names.get(t.assignee_id), "claimable": t.claimable,
-                "due": t.due.isoformat() if t.due else None} for t in tasks])
+                "due": t.due.isoformat() if t.due else None, **plan_of(t.id)} for t in tasks])
 
 @app.post("/api/projects")
 @auth
@@ -242,6 +274,10 @@ def move_task(tid):
     if "status" in data:
         if data["status"] not in STATUSES:
             fail(400, "Unknown status")
+        if data["status"] == "Completed":
+            for d in plan_of(t.id)["depends_on"]:
+                if db.session.get(Task, d).status != "Completed" and not db.session.get(Archived, ("tasks", d)):
+                    fail(409, "Complete the tasks this one depends on first")
         t.status = data["status"]
     if "assignee_id" in data:
         uid = data["assignee_id"]
@@ -375,6 +411,62 @@ def remove_member(kind, gid, uid):
         Task.query.filter(Task.project_id == gid, Task.assignee_id == uid, Task.status != "Completed").update(
             {"assignee_id": None, "claimable": True})
     group.members = [u for u in group.members if u.id != uid]
+    db.session.commit()
+    return jsonify(ok=True)
+
+@app.post("/api/projects/<int:pid>/milestones")
+@auth
+def add_milestone(pid):
+    p, data = get_project(pid), request.get_json()
+    if not can_manage(p):
+        fail(403, "Only the project manager or an admin adds milestones")
+    try:
+        due = date.fromisoformat(data["due"]) if data.get("due") else None
+    except (TypeError, ValueError):
+        fail(400, "Due date must be YYYY-MM-DD")
+    db.session.add(Milestone(project_id=pid, name=text(data, "name"), due=due))
+    db.session.commit()
+    return jsonify(ok=True), 201
+
+@app.patch("/api/tasks/<int:tid>/plan")
+@auth
+def plan_task(tid):
+    t, data = get_task(tid), request.get_json()
+    if not can_manage(get_project(t.project_id)):
+        fail(403, "Only the project manager or an admin plans tasks")
+    def check(other):
+        o = db.session.get(Task, other) if type(other) is int else None
+        if not o or o.project_id != t.project_id or o.id == tid or db.session.get(Archived, ("tasks", o.id)):
+            fail(400, "Choose another task in this project")
+    row = db.session.get(TaskPlan, tid) or TaskPlan(task_id=tid, labels=[], depends_on=[])
+    if "milestone_id" in data:
+        m = data["milestone_id"]
+        if m is not None and not (type(m) is int and Milestone.query.filter_by(id=m, project_id=t.project_id).first()):
+            fail(400, "Unknown milestone")
+        row.milestone_id = m
+    if "parent_id" in data:
+        parent = data["parent_id"]
+        if parent is not None:
+            check(parent)
+            if reaches([parent], tid, lambda x: [i for i in [plan_of(x)["parent_id"]] if i]):
+                fail(400, "That would make a loop of subtasks")
+        row.parent_id = parent
+    if "depends_on" in data:
+        deps = data["depends_on"]
+        if not isinstance(deps, list):
+            fail(400, "depends_on must be a list")
+        for d in deps:
+            check(d)
+        if reaches(deps, tid, lambda x: plan_of(x)["depends_on"]):
+            fail(400, "That would make a dependency loop")
+        row.depends_on = sorted(set(deps))
+    if "labels" in data:
+        labels = data["labels"]
+        if not isinstance(labels, list) or not all(isinstance(x, str) and len(x) <= 30 for x in labels):
+            fail(400, "Labels are short text, up to 30 characters")
+        row.labels = list(dict.fromkeys(x.strip() for x in labels if x.strip()))[:10]
+    db.session.add(row)
+    record(t, "replanned")
     db.session.commit()
     return jsonify(ok=True)
 

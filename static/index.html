@@ -30,6 +30,15 @@
           <input class="field" type="date" aria-label="Due date" :value="task.due" @change="send('/api/tasks/'+task.id,{due:$event.target.value},'PATCH')">
           <button @click="archive('tasks',task.id,task.title)">Archive task</button></div>
         <select v-if="project?.manage" class="field my-2" aria-label="Assignee" :value="task.assignee_id||''" @change="send('/api/tasks/'+task.id,{assignee_id:+$event.target.value||null},'PATCH')"><option value="">Unassigned</option><option v-for="u in members" :value="u.id">{{ u.name }}</option></select>
+        <div v-if="project?.manage" class="flex flex-wrap gap-2 mb-2">
+          <select class="field" aria-label="Milestone" :value="task.milestone_id||''" @change="plan({milestone_id:+$event.target.value||null})"><option value="">No milestone</option><option v-for="m in milestones" :value="m.id">{{ m.name }}</option></select>
+          <select class="field" aria-label="Parent task" :value="task.parent_id||''" @change="plan({parent_id:+$event.target.value||null})"><option value="">No parent task</option><option v-for="t in siblings" :value="t.id">Subtask of {{ t.title }}</option></select>
+          <select class="field" aria-label="Add dependency" @change="plan({depends_on:[...task.depends_on,+$event.target.value]});$event.target.value=''"><option value="">Add dependency</option><option v-for="t in siblings.filter(t=>!task.depends_on.includes(t.id))" :value="t.id">{{ t.title }}</option></select>
+          <input class="field" aria-label="Labels, comma separated" placeholder="Labels, comma separated" :value="task.labels.join(', ')" @change="plan({labels:$event.target.value.split(',')})">
+        </div>
+        <p v-if="task.labels.length">Labels: {{ task.labels.join(', ') }}</p>
+        <p v-for="d in siblings.filter(t=>task.depends_on.includes(t.id))" :key="d.id">Depends on {{ d.title }} ({{ d.status }}) <button v-if="project?.manage" aria-label="Remove dependency" @click="plan({depends_on:task.depends_on.filter(i=>i!==d.id)})">×</button></p>
+        <p v-for="c in s.tasks.filter(t=>t.parent_id===task.id)" :key="c.id">Subtask: {{ c.title }} ({{ c.status }})</p>
         <p v-for="c in comments" :key="c.id" class="my-1"><b>{{ c.author }}:</b> {{ c.body }}</p>
         <form @submit.prevent="addComment" class="flex gap-2 mt-2"><input class="field flex-1" v-model="comment" placeholder="Write a comment" maxlength="2000" required><button class="btn">Comment</button></form>
       </section>
@@ -48,11 +57,15 @@
           <select class="field" v-model="priority" aria-label="Priority"><option v-for="x in s.priorities">{{ x }}</option></select>
           <button class="btn">Add to pool</button>
         </form>
+        <div class="panel mb-4"><b>Milestones</b>
+          <p v-for="m in milestones" :key="m.id">{{ m.name }} {{ m.due }}: {{ progress(m) }}</p>
+          <form v-if="project?.manage" @submit.prevent="addMilestone" class="flex flex-wrap gap-2 mt-2"><input class="field" v-model="ms.name" placeholder="New milestone" required><input class="field" type="date" v-model="ms.due" aria-label="Milestone date"><button class="btn">Add milestone</button></form>
+        </div>
         <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
           <section v-for="st in s.statuses" @dragover.prevent @drop="move(dragged,st)" class="bg-slate-100 rounded-xl p-3 min-h-40">
             <h2 class="font-bold mb-2">{{ st }}</h2>
             <article v-for="t in s.tasks.filter(t=>t.project_id===pid&&t.status===st)" :key="t.id" draggable="true" @dragstart="dragged=t" class="panel mb-2">
-              <button class="font-bold text-left" @click="show(t)">{{ t.title }}</button><p class="text-slate-500 my-1">{{ t.priority }}, {{ t.assignee || 'Unassigned' }} {{ t.due }}</p>
+              <button class="font-bold text-left" @click="show(t)">{{ t.title }}</button><p class="text-slate-500 my-1">{{ t.priority }}, {{ t.assignee || 'Unassigned' }} {{ t.due }} {{ t.labels.join(', ') }}</p>
               <select class="field w-full" :value="t.status" @change="move(t,$event.target.value)" aria-label="Status"><option v-for="x in s.statuses">{{ x }}</option></select>
             </article>
           </section>
@@ -86,8 +99,10 @@
 </div>
 <script>
 Vue.createApp({
-  data: () => ({ s:null, error:'', email:'', password:'', view:'Dashboard', query:'', pid:null, title:'', priority:'Medium', projectName:'', dragged:null, due:'', open:null, comments:[], comment:'', teamName:'', month:new Date().toISOString().slice(0,7), person:{name:'',email:'',password:'',role:'member'} }),
+  data: () => ({ s:null, error:'', email:'', password:'', view:'Dashboard', query:'', pid:null, title:'', priority:'Medium', projectName:'', dragged:null, due:'', ms:{name:'',due:''}, open:null, comments:[], comment:'', teamName:'', month:new Date().toISOString().slice(0,7), person:{name:'',email:'',password:'',role:'member'} }),
   computed: {
+    milestones() { return this.s.milestones.filter(m => m.project_id === this.pid) },
+    siblings() { return this.s.tasks.filter(t => t.project_id === this.task?.project_id && t.id !== this.open) },
     found() { return this.s.tasks.filter(t => t.title.toLowerCase().includes(this.query.toLowerCase())) },
     stats() {
       const open = this.s.tasks.filter(t => t.status !== 'Completed'), n = new Date()
@@ -108,6 +123,12 @@ Vue.createApp({
   },
   mounted() { this.load().catch(() => {}) },
   methods: {
+    plan(change) { this.send(`/api/tasks/${this.open}/plan`, change, 'PATCH') },
+    progress(m) {
+      const all = this.s.tasks.filter(t => t.milestone_id === m.id)
+      return all.length ? `${all.filter(t => t.status === 'Completed').length} of ${all.length} tasks done` : 'no tasks yet'
+    },
+    async addMilestone() { if (await this.send(`/api/projects/${this.pid}/milestones`, this.ms)) this.ms = {name:'',due:''} },
     rename(kind, id, old) {
       const value = prompt('New name', old)?.trim()
       if (value) this.send(`/api/${kind}/${id}`, kind === 'tasks' ? {title:value} : {name:value}, 'PATCH')

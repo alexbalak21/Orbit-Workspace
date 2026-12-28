@@ -46,3 +46,12 @@ def test_archive_and_remove(login):
     assert maya.delete("/api/projects/1/members/3").status_code == 200
     assert sam.get("/api/state").json["projects"] == []
     assert sam.get("/api/tasks/2/comments").status_code == 404
+
+def test_dependencies(login):
+    maya = login("maya")
+    assert maya.patch("/api/tasks/1/plan", json={"depends_on": [2], "labels": ["web"]}).status_code == 200
+    assert maya.patch("/api/tasks/2/plan", json={"depends_on": [1]}).status_code == 400
+    assert maya.patch("/api/tasks/1", json={"status": "Completed"}).status_code == 409
+    assert maya.patch("/api/tasks/2", json={"status": "Completed"}).status_code == 200
+    assert maya.patch("/api/tasks/1", json={"status": "Completed"}).status_code == 200
+    assert login("sam").patch("/api/tasks/1/plan", json={"labels": []}).status_code == 403
