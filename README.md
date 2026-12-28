@@ -21,9 +21,11 @@ Tests: `cd backend && python -m pytest`
 Sign-up/in, Admin/Manager/Member roles, people, projects, tasks, board and list,
 atomic task claim, comments, dashboard counts, task search, dark theme.
 
+Teams, and project membership (only members and admins see a project).
+Upgrading: run `flask --app app db upgrade`; existing members keep access to existing projects.
+
 ## Not yet built (from the plan)
-Invitations and password recovery, teams, project memberships (every workspace member
-sees every project), notifications, activity/audit log, preferences, chat, attachments,
+Invitations and password recovery, notifications, activity/audit log, preferences, chat, attachments,
 calendar, login rate limiting, CI, production deployment.
 
 Simplifications: JavaScript instead of TypeScript, no Router/Pinia, one backend module.

@@ -47,7 +47,11 @@ async function removeTask() { if (confirm('Delete this task?') && await act(`tas
 const addProject = async () => { if (await act('projects', 'POST', { name: projectName.value })) projectName.value = '' }
 const addPerson = async () => { if (await act('members', 'POST', person)) Object.assign(person, { name: '', email: '', password: '' }) }
 const drop = (e, status) => act(`tasks/${e.dataTransfer.getData('id')}`, 'PATCH', { status })
-const list = ref(false)
+const list = ref(false), teamName = ref('')
+const addTeam = async () => { if (await act('teams', 'POST', { name: teamName.value })) teamName.value = '' }
+const toggle = (kind, group, id) => act(`${kind}/${group.id}/members`, 'PUT', { user_ids: group.user_ids.includes(id) ? group.user_ids.filter(i => i !== id) : [...group.user_ids, id] })
+const groups = computed(() => view.value === 'Teams' ? data.value.teams : data.value.projects)
+const assignable = computed(() => data.value.members.filter(m => m.role === 'Admin' || m.id === draft.value.assignee_id || data.value.projects.find(p => p.id === draft.value.project_id)?.user_ids.includes(m.id)))
 const theme = () => { localStorage.theme = document.documentElement.classList.toggle('dark') ? 'dark' : 'light' }
 if (localStorage.theme === 'dark') document.documentElement.classList.add('dark')
 </script>
@@ -69,7 +73,7 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
   <div v-else class="md:flex min-h-screen">
     <nav class="flex gap-1 overflow-x-auto border-slate-200 bg-white p-3 md:w-52 md:flex-col md:border-r dark:border-zinc-800 dark:bg-zinc-900">
       <b class="px-3 py-2 text-lg">{{ data.workspace }}</b>
-      <button v-for="v in ['Dashboard', 'My tasks', 'Task pool', 'People']" :key="v" class="whitespace-nowrap rounded-lg px-3 py-2 text-left font-semibold"
+      <button v-for="v in ['Dashboard', 'My tasks', 'Task pool', 'Projects', 'Teams', 'People']" :key="v" class="whitespace-nowrap rounded-lg px-3 py-2 text-left font-semibold"
         :class="view === v ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-100' : 'text-slate-500'" @click="view = v">{{ v }}</button>
       <button class="btn md:mt-auto" @click="theme">Theme</button>
       <button class="btn whitespace-nowrap" @click="signOut">Sign out</button>
@@ -88,6 +92,16 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
           <select v-model="person.role" class="field" aria-label="Role"><option>Member</option><option>Manager</option><option>Admin</option></select>
           <button class="btn primary">Add person</button>
         </form>
+      </template>
+
+      <template v-else-if="view === 'Projects' || view === 'Teams'">
+        <p class="text-slate-500">{{ view === 'Teams' ? 'Teams group people. Being on a team does not give access to a project.' : 'Only members and admins can see a project. Removing someone unassigns their tasks in it.' }}</p>
+        <form v-if="manager && view === 'Teams'" class="flex max-w-sm gap-2" @submit.prevent="addTeam"><input v-model="teamName" class="field" placeholder="New team name" aria-label="New team name" required><button class="btn whitespace-nowrap">Add team</button></form>
+        <p v-if="!groups.length">Nothing here yet.</p>
+        <fieldset v-for="x in groups" :key="view + x.id" class="panel flex flex-wrap gap-3" :disabled="!manager">
+          <legend class="font-bold">{{ x.name }}</legend>
+          <label v-for="m in data.members" :key="m.id" class="flex gap-1"><input type="checkbox" :checked="x.user_ids.includes(m.id)" @change="toggle(view.toLowerCase(), x, m.id)">{{ m.name }}</label>
+        </fieldset>
       </template>
 
       <template v-else>
@@ -124,7 +138,7 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
             <select v-model="draft.status" class="field" aria-label="Status" :disabled="!canEdit"><option v-for="s in statuses" :key="s">{{ s }}</option></select>
             <select v-model="draft.priority" class="field" aria-label="Priority" :disabled="!manager"><option v-for="p in ['Low', 'Medium', 'High', 'Urgent']" :key="p">{{ p }}</option></select>
             <input v-model="draft.due" type="date" class="field" aria-label="Due date" :disabled="!manager">
-            <select v-model="draft.assignee_id" class="field" aria-label="Assignee" :disabled="!manager"><option :value="null">Unassigned</option><option v-for="m in data.members" :key="m.id" :value="m.id">{{ m.name }}</option></select>
+            <select v-model="draft.assignee_id" class="field" aria-label="Assignee" :disabled="!manager"><option :value="null">Unassigned</option><option v-for="m in assignable" :key="m.id" :value="m.id">{{ m.name }}</option></select>
           </div>
           <p v-if="error" role="alert" class="text-rose-600">{{ error }}</p>
           <div class="flex justify-end gap-2">
