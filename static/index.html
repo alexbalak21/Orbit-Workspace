@@ -18,7 +18,7 @@
   <div v-else class="md:flex min-h-screen">
     <nav class="bg-white border-r p-4 md:w-56 flex md:flex-col gap-2 flex-wrap">
       <b class="text-lg mb-2">Orbit</b>
-      <button v-for="v in ['Projects','List','Calendar','Task Pool','People']" @click="view=v" class="text-left px-3 py-2 rounded-lg font-semibold" :class="view===v?'bg-indigo-50 text-indigo-700':'text-slate-500'">{{ v }}</button>
+      <button v-for="v in ['Dashboard','Projects','List','Calendar','Task Pool','People']" @click="view=v" class="text-left px-3 py-2 rounded-lg font-semibold" :class="view===v?'bg-indigo-50 text-indigo-700':'text-slate-500'">{{ v }}</button>
       <button @click="logout" class="md:mt-auto text-slate-500">Sign out {{ s.me.name }} ({{ s.me.role }})</button>
     </nav>
     <main class="flex-1 p-5">
@@ -29,7 +29,12 @@
         <p v-for="c in comments" :key="c.id" class="my-1"><b>{{ c.author }}:</b> {{ c.body }}</p>
         <form @submit.prevent="addComment" class="flex gap-2 mt-2"><input class="field flex-1" v-model="comment" placeholder="Write a comment" maxlength="2000" required><button class="btn">Comment</button></form>
       </section>
-      <template v-if="view==='Projects'">
+      <template v-if="view==='Dashboard'">
+        <div class="grid sm:grid-cols-3 gap-3 mb-4"><div v-for="k in stats" :key="k[0]" class="panel">{{ k[0] }}<b class="block text-2xl">{{ k[1] }}</b></div></div>
+        <div class="panel mb-4"><div class="flex justify-between"><b>Notifications ({{ s.notifications.length }})</b><button v-if="s.notifications.length" @click="send('/api/notifications/read')">Mark all as read</button></div><p v-for="n in s.notifications" :key="n.id" class="mt-1">{{ n.text }}</p></div>
+        <div class="panel"><b>Recent activity</b><p v-if="!s.activity.length">Nothing yet.</p><p v-for="x in s.activity" :key="x.id" class="mt-1">{{ x.text }}</p></div>
+      </template>
+      <template v-else-if="view==='Projects'">
         <div class="flex gap-2 flex-wrap mb-4">
           <select class="field" v-model="pid" aria-label="Project"><option v-for="p in s.projects" :value="p.id">{{ p.name }}</option></select>
           <form v-if="s.me.role!=='member'" @submit.prevent="addProject" class="flex gap-2"><input class="field" v-model="projectName" placeholder="New project" required><button class="btn">Create project</button></form>
@@ -49,8 +54,8 @@
           </section>
         </div>
       </template>
-      <div v-else-if="view==='List'" class="panel overflow-x-auto"><table class="w-full text-left"><tr><th>Task</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Due</th></tr>
-        <tr v-for="t in s.tasks" :key="t.id" class="border-t"><td class="py-2"><button @click="pid=t.project_id;show(t)">{{ t.title }}</button></td><td>{{ t.status }}</td><td>{{ t.priority }}</td><td>{{ t.assignee }}</td><td>{{ t.due }}</td></tr></table></div>
+      <div v-else-if="view==='List'" class="panel overflow-x-auto"><input class="field mb-2" v-model="query" placeholder="Search tasks" aria-label="Search tasks"><table class="w-full text-left"><tr><th>Task</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Due</th></tr>
+        <tr v-for="t in found" :key="t.id" class="border-t"><td class="py-2"><button @click="pid=t.project_id;show(t)">{{ t.title }}</button></td><td>{{ t.status }}</td><td>{{ t.priority }}</td><td>{{ t.assignee }}</td><td>{{ t.due }}</td></tr></table></div>
       <template v-else-if="view==='Calendar'">
         <input type="month" class="field mb-3" v-model="month" aria-label="Month">
         <div class="grid grid-cols-7 gap-1"><b v-for="d in ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']">{{ d }}</b>
@@ -75,8 +80,14 @@
 </div>
 <script>
 Vue.createApp({
-  data: () => ({ s:null, error:'', email:'', password:'', view:'Projects', pid:null, title:'', priority:'Medium', projectName:'', dragged:null, due:'', open:null, comments:[], comment:'', teamName:'', month:new Date().toISOString().slice(0,7), person:{name:'',email:'',password:'',role:'member'} }),
+  data: () => ({ s:null, error:'', email:'', password:'', view:'Dashboard', query:'', pid:null, title:'', priority:'Medium', projectName:'', dragged:null, due:'', open:null, comments:[], comment:'', teamName:'', month:new Date().toISOString().slice(0,7), person:{name:'',email:'',password:'',role:'member'} }),
   computed: {
+    found() { return this.s.tasks.filter(t => t.title.toLowerCase().includes(this.query.toLowerCase())) },
+    stats() {
+      const open = this.s.tasks.filter(t => t.status !== 'Completed'), n = new Date()
+      const today = new Date(n - n.getTimezoneOffset()*60000).toISOString().slice(0,10)
+      return [['Open tasks', open.length], ['Assigned to me', open.filter(t => t.assignee_id === this.s.me.id).length], ['Overdue', open.filter(t => t.due && t.due < today).length]]
+    },
     task() { return this.s.tasks.find(t => t.id === this.open) },
     members() { return this.s.people.filter(u => this.project?.members.includes(u.id)) },
     groups() { return [

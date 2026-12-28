@@ -1,4 +1,7 @@
-# Orbit (step 2)
+# Orbit (step 3)
+From step 2: run `flask --app app seed` once to add the new tables.
+Tests: `pip install pytest && pytest`
+
 Upgrading from step 1: run `docker compose down -v` first. This deletes the old database.
 
     docker compose up -d

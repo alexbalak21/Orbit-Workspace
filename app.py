@@ -59,6 +59,18 @@ class Comment(db.Model):
     author_id = db.Column(db.ForeignKey("users.id"), nullable=False)
     body = db.Column(db.String(2000), nullable=False)
 
+class Activity(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
+    text = db.Column(db.String(500), nullable=False)
+
+class Notification(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.ForeignKey("users.id"), nullable=False, index=True)
+    project_id = db.Column(db.ForeignKey("project.id"), nullable=False)
+    text = db.Column(db.String(500), nullable=False)
+    read = db.Column(db.Boolean, nullable=False, default=False)
+
 class Task(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
@@ -98,6 +110,15 @@ def get_project(pid):
 def can_manage(p):
     return g.me.role == "admin" or (g.me.role == "manager" and p.owner_id == g.me.user_id)
 
+def record(t, action):
+    """Log activity and notify assignee and owner, in the caller's transaction."""
+    p = db.session.get(Project, t.project_id)
+    message = f"{db.session.get(User, g.me.user_id).name} {action}: {t.title}"
+    db.session.add(Activity(project_id=p.id, text=message))
+    for uid in {t.assignee_id, p.owner_id} - {None, g.me.user_id}:
+        if uid in [u.id for u in p.members]:
+            db.session.add(Notification(user_id=uid, project_id=p.id, text=message))
+
 def text(data, key, limit=120):
     value = data.get(key)
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
@@ -135,6 +156,11 @@ def state():
         people=[{"id": i, "name": n} for i, n in names.items()],
         teams=[{"id": t.id, "name": t.name, "members": [u.id for u in t.members]}
                for t in Team.query.filter_by(workspace_id=g.me.workspace_id).order_by(Team.id)],
+        activity=[{"id": x.id, "text": x.text} for x in Activity.query.filter(
+            Activity.project_id.in_([p.id for p in ps])).order_by(Activity.id.desc()).limit(20)],
+        notifications=[{"id": x.id, "text": x.text} for x in Notification.query.filter(
+            Notification.user_id == g.me.user_id, Notification.read.is_(False),
+            Notification.project_id.in_([p.id for p in ps])).order_by(Notification.id.desc()).limit(50)],
         statuses=STATUSES, priorities=PRIORITIES,
         projects=[{"id": p.id, "name": p.name, "manage": can_manage(p), "members": [u.id for u in p.members]} for p in ps],
         tasks=[{"id": t.id, "project_id": t.project_id, "title": t.title, "status": t.status,
@@ -167,7 +193,9 @@ def create_task(pid):
         due = date.fromisoformat(data["due"]) if data.get("due") else None
     except (TypeError, ValueError):
         fail(400, "Due date must be YYYY-MM-DD")
-    db.session.add(Task(due=due, project_id=p.id, title=text(data, "title"), priority=priority, claimable=True))
+    t = Task(due=due, project_id=p.id, title=text(data, "title"), priority=priority, claimable=True)
+    db.session.add(t)
+    record(t, "created a task")
     db.session.commit()
     return jsonify(ok=True), 201
 
@@ -190,6 +218,7 @@ def move_task(tid):
         if uid is not None and uid not in [u.id for u in p.members]:
             fail(400, "Assignee must be a project member")
         t.assignee_id, t.claimable = uid, uid is None
+    record(t, f"updated ({t.status})")
     db.session.commit()
     return jsonify(ok=True)
 
@@ -201,9 +230,11 @@ def claim(tid):
     # one conditional UPDATE, so two people can't both win
     won = Task.query.filter_by(id=tid, assignee_id=None, claimable=True).filter(
         Task.status != "Completed").update({"assignee_id": g.me.user_id, "claimable": False})
-    db.session.commit()
     if not won:
         fail(409, "This task is no longer available")
+    db.session.refresh(t)
+    record(t, "claimed")
+    db.session.commit()
     return jsonify(ok=True)
 
 def member_user(uid):
@@ -260,10 +291,18 @@ def comments(tid):
     get_project(db.get_or_404(Task, tid).project_id)
     if request.method == "POST":
         db.session.add(Comment(task_id=tid, author_id=g.me.user_id, body=text(request.get_json(), "body", 2000)))
+        record(db.session.get(Task, tid), "commented on")
         db.session.commit()
     rows = db.session.query(Comment, User.name).join(User, User.id == Comment.author_id).filter(
         Comment.task_id == tid).order_by(Comment.id)
     return jsonify([{"id": c.id, "author": n, "body": c.body} for c, n in rows])
+
+@app.post("/api/notifications/read")
+@auth
+def read_notifications():
+    Notification.query.filter_by(user_id=g.me.user_id).update({"read": True})
+    db.session.commit()
+    return jsonify(ok=True)
 
 @app.cli.command("seed")
 def seed():
