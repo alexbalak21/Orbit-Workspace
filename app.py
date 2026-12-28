@@ -1,4 +1,5 @@
 import os
+from datetime import date
 from functools import wraps
 from flask import Flask, request, session, jsonify, g, abort
 from flask_sqlalchemy import SQLAlchemy
@@ -42,6 +43,22 @@ project_member = db.Table("project_member",
     db.Column("project_id", db.ForeignKey("project.id"), primary_key=True),
     db.Column("user_id", db.ForeignKey("users.id"), primary_key=True))
 
+class Team(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    workspace_id = db.Column(db.ForeignKey("workspace.id"), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    members = db.relationship(User, secondary="team_member")
+
+team_member = db.Table("team_member",
+    db.Column("team_id", db.ForeignKey("team.id"), primary_key=True),
+    db.Column("user_id", db.ForeignKey("users.id"), primary_key=True))
+
+class Comment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.ForeignKey("task.id"), nullable=False, index=True)
+    author_id = db.Column(db.ForeignKey("users.id"), nullable=False)
+    body = db.Column(db.String(2000), nullable=False)
+
 class Task(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.ForeignKey("project.id"), nullable=False, index=True)
@@ -50,6 +67,7 @@ class Task(db.Model):
     status = db.Column(db.String(20), nullable=False, default="To Do")
     priority = db.Column(db.String(10), nullable=False, default="Medium")
     claimable = db.Column(db.Boolean, nullable=False, default=False)
+    due = db.Column(db.Date)
 
 def fail(code, message):
     abort(app.make_response((jsonify(error=message), code)))
@@ -80,10 +98,10 @@ def get_project(pid):
 def can_manage(p):
     return g.me.role == "admin" or (g.me.role == "manager" and p.owner_id == g.me.user_id)
 
-def text(data, key):
+def text(data, key, limit=120):
     value = data.get(key)
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 120:
-        fail(400, f"{key} must be 1 to 120 characters")
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        fail(400, f"{key} must be 1 to {limit} characters")
     return value.strip()
 
 @app.get("/")
@@ -114,11 +132,15 @@ def state():
              .filter(Membership.workspace_id == g.me.workspace_id)}
     return jsonify(
         me={"id": g.me.user_id, "name": names[g.me.user_id], "role": g.me.role},
+        people=[{"id": i, "name": n} for i, n in names.items()],
+        teams=[{"id": t.id, "name": t.name, "members": [u.id for u in t.members]}
+               for t in Team.query.filter_by(workspace_id=g.me.workspace_id).order_by(Team.id)],
         statuses=STATUSES, priorities=PRIORITIES,
-        projects=[{"id": p.id, "name": p.name, "manage": can_manage(p)} for p in ps],
+        projects=[{"id": p.id, "name": p.name, "manage": can_manage(p), "members": [u.id for u in p.members]} for p in ps],
         tasks=[{"id": t.id, "project_id": t.project_id, "title": t.title, "status": t.status,
                 "priority": t.priority, "assignee_id": t.assignee_id,
-                "assignee": names.get(t.assignee_id), "claimable": t.claimable} for t in tasks])
+                "assignee": names.get(t.assignee_id), "claimable": t.claimable,
+                "due": t.due.isoformat() if t.due else None} for t in tasks])
 
 @app.post("/api/projects")
 @auth
@@ -141,7 +163,11 @@ def create_task(pid):
     priority = data.get("priority", "Medium")
     if priority not in PRIORITIES:
         fail(400, "Unknown priority")
-    db.session.add(Task(project_id=p.id, title=text(data, "title"), priority=priority, claimable=True))
+    try:
+        due = date.fromisoformat(data["due"]) if data.get("due") else None
+    except (TypeError, ValueError):
+        fail(400, "Due date must be YYYY-MM-DD")
+    db.session.add(Task(due=due, project_id=p.id, title=text(data, "title"), priority=priority, claimable=True))
     db.session.commit()
     return jsonify(ok=True), 201
 
@@ -152,10 +178,18 @@ def move_task(tid):
     p = get_project(t.project_id)
     if not (can_manage(p) or t.assignee_id == g.me.user_id):
         fail(403, "You can only move your own tasks")
-    status = request.get_json().get("status")
-    if status not in STATUSES:
-        fail(400, "Unknown status")
-    t.status = status
+    data = request.get_json()
+    if "status" in data:
+        if data["status"] not in STATUSES:
+            fail(400, "Unknown status")
+        t.status = data["status"]
+    if "assignee_id" in data:
+        uid = data["assignee_id"]
+        if not can_manage(p):
+            fail(403, "Only the project manager or an admin assigns tasks")
+        if uid is not None and uid not in [u.id for u in p.members]:
+            fail(400, "Assignee must be a project member")
+        t.assignee_id, t.claimable = uid, uid is None
     db.session.commit()
     return jsonify(ok=True)
 
@@ -171,6 +205,65 @@ def claim(tid):
     if not won:
         fail(409, "This task is no longer available")
     return jsonify(ok=True)
+
+def member_user(uid):
+    m = Membership.query.filter_by(user_id=uid, workspace_id=g.me.workspace_id).first() or abort(404)
+    return db.session.get(User, m.user_id)
+
+@app.post("/api/people")
+@auth
+def add_person():
+    if g.me.role != "admin":
+        fail(403, "Only admins add people")
+    data = request.get_json()
+    email, password = text(data, "email").lower(), str(data.get("password", ""))
+    if data.get("role") not in ("admin", "manager", "member") or len(password) < 8:
+        fail(400, "Choose a role and a password of 8+ characters")
+    if User.query.filter_by(email=email).first():
+        fail(409, "That email is already in use")
+    u = User(email=email, name=text(data, "name", 100), password=generate_password_hash(password))
+    db.session.add(u)
+    db.session.flush()
+    db.session.add(Membership(workspace_id=g.me.workspace_id, user_id=u.id, role=data["role"]))
+    db.session.commit()
+    return jsonify(ok=True), 201
+
+@app.post("/api/teams")
+@auth
+def add_team():
+    if g.me.role != "admin":
+        fail(403, "Only admins manage teams")
+    db.session.add(Team(workspace_id=g.me.workspace_id, name=text(request.get_json(), "name")))
+    db.session.commit()
+    return jsonify(ok=True), 201
+
+@app.post("/api/<any(teams, projects):kind>/<int:gid>/members")
+@auth
+def add_member(kind, gid):
+    if kind == "projects":
+        group = get_project(gid)
+        allowed = can_manage(group)
+    else:
+        group = Team.query.filter_by(id=gid, workspace_id=g.me.workspace_id).first() or abort(404)
+        allowed = g.me.role == "admin"
+    if not allowed:
+        fail(403, "You can't change these members")
+    user = member_user(request.get_json().get("user_id"))
+    if user not in group.members:
+        group.members.append(user)
+        db.session.commit()
+    return jsonify(ok=True)
+
+@app.route("/api/tasks/<int:tid>/comments", methods=["GET", "POST"])
+@auth
+def comments(tid):
+    get_project(db.get_or_404(Task, tid).project_id)
+    if request.method == "POST":
+        db.session.add(Comment(task_id=tid, author_id=g.me.user_id, body=text(request.get_json(), "body", 2000)))
+        db.session.commit()
+    rows = db.session.query(Comment, User.name).join(User, User.id == Comment.author_id).filter(
+        Comment.task_id == tid).order_by(Comment.id)
+    return jsonify([{"id": c.id, "author": n, "body": c.body} for c, n in rows])
 
 @app.cli.command("seed")
 def seed():

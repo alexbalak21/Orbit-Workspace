@@ -18,18 +18,24 @@
   <div v-else class="md:flex min-h-screen">
     <nav class="bg-white border-r p-4 md:w-56 flex md:flex-col gap-2 flex-wrap">
       <b class="text-lg mb-2">Orbit</b>
-      <button v-for="v in ['Projects','Task Pool']" @click="view=v" class="text-left px-3 py-2 rounded-lg font-semibold" :class="view===v?'bg-indigo-50 text-indigo-700':'text-slate-500'">{{ v }}</button>
+      <button v-for="v in ['Projects','List','Calendar','Task Pool','People']" @click="view=v" class="text-left px-3 py-2 rounded-lg font-semibold" :class="view===v?'bg-indigo-50 text-indigo-700':'text-slate-500'">{{ v }}</button>
       <button @click="logout" class="md:mt-auto text-slate-500">Sign out {{ s.me.name }} ({{ s.me.role }})</button>
     </nav>
     <main class="flex-1 p-5">
       <h1 class="text-2xl font-bold mb-4">{{ view }}</h1>
+      <section v-if="task" class="panel mb-4">
+        <div class="flex justify-between"><b>{{ task.title }}</b><button @click="open=null">Close</button></div>
+        <select v-if="project?.manage" class="field my-2" aria-label="Assignee" :value="task.assignee_id||''" @change="send('/api/tasks/'+task.id,{assignee_id:+$event.target.value||null},'PATCH')"><option value="">Unassigned</option><option v-for="u in members" :value="u.id">{{ u.name }}</option></select>
+        <p v-for="c in comments" :key="c.id" class="my-1"><b>{{ c.author }}:</b> {{ c.body }}</p>
+        <form @submit.prevent="addComment" class="flex gap-2 mt-2"><input class="field flex-1" v-model="comment" placeholder="Write a comment" maxlength="2000" required><button class="btn">Comment</button></form>
+      </section>
       <template v-if="view==='Projects'">
         <div class="flex gap-2 flex-wrap mb-4">
           <select class="field" v-model="pid" aria-label="Project"><option v-for="p in s.projects" :value="p.id">{{ p.name }}</option></select>
           <form v-if="s.me.role!=='member'" @submit.prevent="addProject" class="flex gap-2"><input class="field" v-model="projectName" placeholder="New project" required><button class="btn">Create project</button></form>
         </div>
         <form v-if="project?.manage" @submit.prevent="addTask" class="flex gap-2 flex-wrap mb-4">
-          <input class="field" v-model="title" placeholder="New task" required>
+          <input class="field" v-model="title" placeholder="New task" required><input class="field" type="date" v-model="due" aria-label="Due date">
           <select class="field" v-model="priority" aria-label="Priority"><option v-for="x in s.priorities">{{ x }}</option></select>
           <button class="btn">Add to pool</button>
         </form>
@@ -37,11 +43,28 @@
           <section v-for="st in s.statuses" @dragover.prevent @drop="move(dragged,st)" class="bg-slate-100 rounded-xl p-3 min-h-40">
             <h2 class="font-bold mb-2">{{ st }}</h2>
             <article v-for="t in s.tasks.filter(t=>t.project_id===pid&&t.status===st)" :key="t.id" draggable="true" @dragstart="dragged=t" class="panel mb-2">
-              <b>{{ t.title }}</b><p class="text-slate-500 my-1">{{ t.priority }}, {{ t.assignee || 'Unassigned' }}</p>
+              <button class="font-bold text-left" @click="show(t)">{{ t.title }}</button><p class="text-slate-500 my-1">{{ t.priority }}, {{ t.assignee || 'Unassigned' }} {{ t.due }}</p>
               <select class="field w-full" :value="t.status" @change="move(t,$event.target.value)" aria-label="Status"><option v-for="x in s.statuses">{{ x }}</option></select>
             </article>
           </section>
         </div>
+      </template>
+      <div v-else-if="view==='List'" class="panel overflow-x-auto"><table class="w-full text-left"><tr><th>Task</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Due</th></tr>
+        <tr v-for="t in s.tasks" :key="t.id" class="border-t"><td class="py-2"><button @click="pid=t.project_id;show(t)">{{ t.title }}</button></td><td>{{ t.status }}</td><td>{{ t.priority }}</td><td>{{ t.assignee }}</td><td>{{ t.due }}</td></tr></table></div>
+      <template v-else-if="view==='Calendar'">
+        <input type="month" class="field mb-3" v-model="month" aria-label="Month">
+        <div class="grid grid-cols-7 gap-1"><b v-for="d in ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']">{{ d }}</b>
+          <div v-for="(d,i) in days" :key="i" class="bg-white border rounded min-h-20 p-1 min-w-0">{{ d?.n }}<button v-for="t in s.tasks.filter(t=>d&&t.due===d.iso)" class="block w-full truncate bg-indigo-50 rounded text-xs" @click="pid=t.project_id;show(t)">{{ t.title }}</button></div>
+        </div>
+      </template>
+      <template v-else-if="view==='People'">
+        <form v-if="s.me.role==='admin'" @submit.prevent="addPerson" class="flex flex-wrap gap-2 mb-4">
+          <input class="field" v-model="person.name" placeholder="Name" required><input class="field" type="email" v-model="person.email" placeholder="Email" required><input class="field" type="password" v-model="person.password" placeholder="Temporary password" minlength="8" required>
+          <select class="field" v-model="person.role" aria-label="Role"><option>member</option><option>manager</option><option>admin</option></select><button class="btn">Add person</button></form>
+        <p class="mb-3">{{ s.people.map(u=>u.name).join(', ') }}</p>
+        <form v-if="s.me.role==='admin'" @submit.prevent="addTeam" class="flex gap-2 mb-3"><input class="field" v-model="teamName" placeholder="New team" required><button class="btn">Create team</button></form>
+        <div v-for="g in groups" :key="g.url" class="panel mb-2"><b>{{ g.name }}</b>: {{ names(g.members) }}
+          <select v-if="g.manage" class="field ml-2" aria-label="Add member" @change="send(g.url,{user_id:+$event.target.value});$event.target.value=''"><option value="">Add member</option><option v-for="u in s.people.filter(u=>!g.members.includes(u.id))" :value="u.id">{{ u.name }}</option></select></div>
       </template>
       <template v-else>
         <p v-if="!pool.length">No open tasks right now.</p>
@@ -52,13 +75,27 @@
 </div>
 <script>
 Vue.createApp({
-  data: () => ({ s:null, error:'', email:'', password:'', view:'Projects', pid:null, title:'', priority:'Medium', projectName:'', dragged:null }),
+  data: () => ({ s:null, error:'', email:'', password:'', view:'Projects', pid:null, title:'', priority:'Medium', projectName:'', dragged:null, due:'', open:null, comments:[], comment:'', teamName:'', month:new Date().toISOString().slice(0,7), person:{name:'',email:'',password:'',role:'member'} }),
   computed: {
+    task() { return this.s.tasks.find(t => t.id === this.open) },
+    members() { return this.s.people.filter(u => this.project?.members.includes(u.id)) },
+    groups() { return [
+      ...this.s.teams.map(t => ({ ...t, name:'Team: '+t.name, url:`/api/teams/${t.id}/members`, manage:this.s.me.role==='admin' })),
+      ...this.s.projects.map(p => ({ ...p, name:'Project: '+p.name, url:`/api/projects/${p.id}/members` }))] },
+    days() {
+      const [y,m] = this.month.split('-').map(Number), pad = (new Date(y,m-1,1).getDay()+6)%7
+      return [...Array(pad).fill(null), ...Array.from({length:new Date(y,m,0).getDate()}, (_,i) => ({ n:i+1, iso:`${this.month}-${String(i+1).padStart(2,'0')}` }))]
+    },
     project() { return this.s.projects.find(p => p.id === this.pid) },
     pool() { return this.s.tasks.filter(t => t.claimable && !t.assignee_id && t.status !== 'Completed') }
   },
   mounted() { this.load().catch(() => {}) },
   methods: {
+    names(ids) { return this.s.people.filter(u => ids.includes(u.id)).map(u => u.name).join(', ') || 'no members' },
+    async show(t) { this.open = t.id; this.comments = []; this.comment = ''; const c = await this.api(`/api/tasks/${t.id}/comments`); if (this.open === t.id) this.comments = c },
+    async addComment() { const c = await this.send(`/api/tasks/${this.open}/comments`, {body:this.comment}); if (c) { this.comments = c; this.comment = '' } },
+    async addPerson() { if (await this.send('/api/people', this.person)) this.person = {name:'',email:'',password:'',role:'member'} },
+    async addTeam() { if (await this.send('/api/teams', {name:this.teamName})) this.teamName = '' },
     async api(url, method='GET', body) {
       const r = await fetch(url, { method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body) })
       const data = await r.json().catch(() => ({}))
@@ -80,9 +117,9 @@ Vue.createApp({
       try { await this.api('/api/login','POST',{email:this.email,password:this.password}); this.password=''; this.error=''; await this.load() }
       catch (e) { this.error = e.message }
     },
-    async logout() { await this.api('/api/logout','POST',{}); this.s = null },
+    async logout() { await this.api('/api/logout','POST',{}); this.s = null; this.open = null; this.comments = [] },
     move(t, status) { if (t) this.send('/api/tasks/'+t.id, {status}, 'PATCH'); this.dragged = null },
-    async addTask() { if (await this.send(`/api/projects/${this.pid}/tasks`, {title:this.title, priority:this.priority})) this.title = '' },
+    async addTask() { if (await this.send(`/api/projects/${this.pid}/tasks`, {title:this.title, priority:this.priority, due:this.due})) { this.title = ''; this.due = '' } },
     async addProject() { const d = await this.send('/api/projects', {name:this.projectName}); if (d) { this.pid = d.id; this.projectName = '' } }
   }
 }).mount('#app')

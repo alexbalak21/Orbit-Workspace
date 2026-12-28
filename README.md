@@ -1,4 +1,6 @@
-# Orbit (step 1)
+# Orbit (step 2)
+Upgrading from step 1: run `docker compose down -v` first. This deletes the old database.
+
     docker compose up -d
     python -m venv .venv && source .venv/bin/activate
     pip install -r requirements.txt
