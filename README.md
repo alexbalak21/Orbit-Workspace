@@ -14,7 +14,7 @@ In a second terminal:
 
     cd frontend && npm install && npm run dev
 
-Open http://localhost:5173 and choose "Create a new workspace".
+For development, open http://localhost:5173 and choose "Create a new workspace".
 Tests: `cd backend && python -m pytest`
 
 ## Included
@@ -35,3 +35,27 @@ email notifications, full audit log, preferences, chat, attachments,
 calendar, CI, production deployment.
 
 Simplifications: JavaScript instead of TypeScript, no Router/Pinia, one backend module.
+
+## Backend layout
+`controllers` (routes) → `services` (business rules, transactions) → `repositories` (queries) → `models`.
+`dto` validates input and shapes output, `security` holds passwords, sessions, roles and request guards.
+`app.py` only wires these together.
+
+## Run as one app
+    cd frontend && npm install && npm run build   # outputs to backend/static
+    cd ../backend && flask --app app run          # open http://localhost:5000
+Set `FRONTEND_ORIGIN` in `.env` to the address people use, so invite and reset links point there
+(use http://localhost:5173 while developing with Vite).
+
+## Portfolio demo
+Use a separate database. In `backend/.env`: `DEMO_MODE=true`, `SESSION_COOKIE_SECURE=true` (HTTPS),
+a long random `SECRET_KEY`, and the `DB_*` settings.
+
+    cd frontend && npm install && npm run build
+    cd ../backend && pip install -r requirements.txt
+    flask --app app db upgrade
+    flask --app app seed-demo
+    gunicorn wsgi:app                              # Linux
+    waitress-serve --listen=0.0.0.0:8000 wsgi:app  # Windows
+
+Schedule `flask --app app seed-demo` (from `backend/`) daily to reset the data.
