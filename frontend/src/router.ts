@@ -1,6 +1,6 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 const tasks = () => import('./views/TasksView.vue')
-export default createRouter({ history: createWebHashHistory(), routes: [
+export default createRouter({ history: createWebHistory(), routes: [
   { path: '/', component: () => import('./views/OverviewView.vue') },
   { path: '/projects', component: () => import('./views/ProjectsView.vue') },
   { path: '/projects/:id(\\d+)', component: tasks },
