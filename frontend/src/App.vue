@@ -13,7 +13,9 @@ async function api(path, method = 'GET', body) {
   return json
 }
 async function run(fn) { error.value = ''; try { await fn(); return true } catch (e) { error.value = e.message; return false } }
-const load = async () => { data.value = await api('bootstrap') }
+const feed = ref({ activity: [], notifications: [], unread: 0 })
+const load = async () => { data.value = await api('bootstrap'); feed.value = await api('feed') }
+setInterval(() => { if (data.value) load().catch(() => {}) }, 30000)
 const paths = { login: 'login', register: 'register', invite: 'invites/accept', reset: 'password/reset', forgot: 'password/forgot' }
 const titles = { login: 'Sign in', register: 'Create workspace', invite: 'Join workspace', reset: 'Set new password', forgot: 'Send reset link' }
 const go = mode => { auth.mode = mode; error.value = notice.value = '' }
@@ -90,8 +92,8 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
   <div v-else class="md:flex min-h-screen">
     <nav class="flex gap-1 overflow-x-auto border-slate-200 bg-white p-3 md:w-52 md:flex-col md:border-r dark:border-zinc-800 dark:bg-zinc-900">
       <b class="px-3 py-2 text-lg">{{ data.workspace }}</b>
-      <button v-for="v in ['Dashboard', 'My tasks', 'Task pool', 'Projects', 'Teams', 'People']" :key="v" class="whitespace-nowrap rounded-lg px-3 py-2 text-left font-semibold"
-        :class="view === v ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-100' : 'text-slate-500'" @click="view = v">{{ v }}</button>
+      <button v-for="v in ['Dashboard', 'My tasks', 'Task pool', 'Projects', 'Teams', 'People', 'Notifications', 'Activity']" :key="v" class="whitespace-nowrap rounded-lg px-3 py-2 text-left font-semibold"
+        :class="view === v ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-100' : 'text-slate-500'" @click="view = v">{{ v }}<span v-if="v === 'Notifications' && feed.unread"> ({{ feed.unread }})</span></button>
       <button class="btn md:mt-auto" @click="theme">Theme</button>
       <button class="btn whitespace-nowrap" @click="signOut">Sign out</button>
     </nav>
@@ -108,6 +110,17 @@ if (localStorage.theme === 'dark') document.documentElement.classList.add('dark'
           <button class="btn primary">Create invitation</button>
           <p v-if="link" class="break-all sm:col-span-2">Invitation link, valid for 72 hours: <span class="select-all">{{ link }}</span></p>
         </form>
+      </template>
+
+      <template v-else-if="view === 'Notifications'">
+        <button v-if="feed.unread" class="btn" @click="act('notifications/read', 'POST')">Mark all as read</button>
+        <p v-if="!feed.notifications.length">No notifications yet.</p>
+        <div v-for="n in feed.notifications" :key="n.id" class="panel" :class="{ 'font-bold': !n.read }">{{ n.read ? '' : 'New: ' }}{{ n.text }}</div>
+      </template>
+
+      <template v-else-if="view === 'Activity'">
+        <p v-if="!feed.activity.length">Nothing has happened yet.</p>
+        <div v-for="a in feed.activity" :key="a.id" class="panel">{{ a.text }}<div class="text-xs text-slate-500">{{ new Date(a.at).toLocaleString() }}</div></div>
       </template>
 
       <template v-else-if="view === 'Projects' || view === 'Teams'">

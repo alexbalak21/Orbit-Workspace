@@ -21,7 +21,12 @@ def test_roles_claim_and_isolation():
     assert admin.put(f"/api/v1/projects/{pid}/members", headers=H, json={"user_ids": ids}).status_code == 200
     assert member.post(f"/api/v1/tasks/{tid}/claim", headers=H).status_code == 200
     assert admin.post(f"/api/v1/tasks/{tid}/claim", headers=H).status_code == 409
+    admin.post(f"/api/v1/tasks/{tid}/comments", headers=H, json={"text": "hi"})
+    assert member.get("/api/v1/feed").json["unread"] == 1
+    member.post("/api/v1/notifications/read", headers=H)
+    assert member.get("/api/v1/feed").json["unread"] == 0
     admin.put(f"/api/v1/projects/{pid}/members", headers=H, json={"user_ids": []})
+    assert member.get("/api/v1/feed").json["activity"] == []
     assert member.get("/api/v1/bootstrap").json["tasks"] == []
     assert admin.get("/api/v1/bootstrap").json["tasks"][0]["assignee_id"] is None
     reg(other, "o@x.test")
@@ -39,3 +44,7 @@ def test_roles_claim_and_isolation():
     assert anon.post("/api/v1/password/reset", headers=H, json=reset).status_code == 200
     assert anon.post("/api/v1/password/reset", headers=H, json=reset).status_code == 400
     assert member.get("/api/v1/bootstrap").status_code == 401  # old session ended
+
+    guess = {"email": "a@x.test", "password": "wrong"}
+    codes = [anon.post("/api/v1/login", headers=H, json=guess).status_code for _ in range(9)]
+    assert codes == [401] * 8 + [429]

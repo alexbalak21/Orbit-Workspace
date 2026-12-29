@@ -27,8 +27,11 @@ Upgrading: run `flask --app app db upgrade`; existing members keep access to exi
 Invitation and password reset links. With `APP_ENV=development` and no `SMTP_HOST`,
 they are printed in the Flask log. Add both new settings from `.env.example` to your `.env`.
 
+In-app notifications, activity feed, and rate limits on sign-in and reset requests.
+Behind a reverse proxy, configure Werkzeug's ProxyFix so limits see the real client address.
+
 ## Not yet built (from the plan)
-notifications, activity/audit log, preferences, chat, attachments,
-calendar, login rate limiting, CI, production deployment.
+email notifications, full audit log, preferences, chat, attachments,
+calendar, CI, production deployment.
 
 Simplifications: JavaScript instead of TypeScript, no Router/Pinia, one backend module.
