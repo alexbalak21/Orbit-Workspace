@@ -11,7 +11,7 @@ def create_app(config=None):
     app = Flask(__name__)
     app.config.update(settings.load()); app.config.update(config or {})
     if not app.config["SECRET_KEY"] or not app.config["SQLALCHEMY_DATABASE_URI"]:
-        raise RuntimeError("Set SECRET_KEY and DATABASE_URL (see .env.example).")
+        raise RuntimeError("Set SECRET_KEY, DB_URL, DB_NAME and DB_USER (see .env.example).")
     db.init_app(app); migrate.init_app(app, db)
     register_guards(app); register_controllers(app)
     app.register_error_handler(AppError, lambda e: (jsonify(error=e.message), e.code))
